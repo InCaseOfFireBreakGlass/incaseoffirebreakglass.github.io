@@ -52,6 +52,8 @@ jobs:
       - name: Build the web client from the tag
         env:
           TAG: ${{ steps.rel.outputs.tag }}
+          # The release is built outside a git checkout; don't stamp this build with git details either.
+          GOFLAGS: -buildvcs=false
         run: BG_VERSION="${TAG#v}" src/scripts/build-web.sh "$PWD/site"
 
       - name: Check it matches the release's checksums
@@ -60,10 +62,15 @@ jobs:
           TAG: ${{ steps.rel.outputs.tag }}
         run: |
           gh release download "$TAG" -R "$SOURCE_REPO" -p web-SHA256SUMS -O expected-SHA256SUMS
-          if ! diff -u expected-SHA256SUMS site/SHA256SUMS; then
+          # Compare as sets: older releases listed the files in a locale-dependent order.
+          LC_ALL=C sort expected-SHA256SUMS > expected.sorted
+          LC_ALL=C sort site/SHA256SUMS > built.sorted
+          if ! diff -u expected.sorted built.sorted; then
             echo "The build doesn't match the release's web-SHA256SUMS. Not publishing."; exit 1
           fi
-          echo "All $(wc -l < site/SHA256SUMS) files match release $TAG."
+          # Publish the release's own list, so the live /SHA256SUMS is byte-identical to web-SHA256SUMS.
+          cp expected-SHA256SUMS site/SHA256SUMS
+          echo "All $(wc -l < built.sorted) files match release $TAG."
 
       - uses: actions/configure-pages@v6
 
