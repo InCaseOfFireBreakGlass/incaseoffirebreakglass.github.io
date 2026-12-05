@@ -1,0 +1,82 @@
+name: Publish the hosted page
+
+# Builds the Break Glass web client from a release tag of InCaseOfFireBreakGlass/breakglass and publishes it
+# at https://incaseoffirebreakglass.github.io/. It refuses to publish unless every file matches the
+# web-SHA256SUMS published with that release, so the page is always exactly a released build.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish (empty: the latest release)"
+        required: false
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+env:
+  SOURCE_REPO: InCaseOfFireBreakGlass/breakglass
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Pick the release
+        id: rel
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          if [ -z "$TAG" ]; then TAG=$(gh release view -R "$SOURCE_REPO" --json tagName -q .tagName); fi
+          case "$TAG" in v[0-9]*) ;; *) echo "not a release tag: $TAG"; exit 1;; esac
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ env.SOURCE_REPO }}
+          ref: refs/tags/${{ steps.rel.outputs.tag }}
+          path: src
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: src/go.mod
+          cache: false
+
+      - name: Build the web client from the tag
+        env:
+          TAG: ${{ steps.rel.outputs.tag }}
+        run: BG_VERSION="${TAG#v}" src/scripts/build-web.sh "$PWD/site"
+
+      - name: Check it matches the release's checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.rel.outputs.tag }}
+        run: |
+          gh release download "$TAG" -R "$SOURCE_REPO" -p web-SHA256SUMS -O expected-SHA256SUMS
+          if ! diff -u expected-SHA256SUMS site/SHA256SUMS; then
+            echo "The build doesn't match the release's web-SHA256SUMS. Not publishing."; exit 1
+          fi
+          echo "All $(wc -l < site/SHA256SUMS) files match release $TAG."
+
+      - uses: actions/configure-pages@v6
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5
